@@ -25,8 +25,10 @@ agents_docs_render() {
     [ -f "$tpl" ] || { echo "找不到範本：$tpl" >&2; return 1; }
     content="$(cat "$tpl"; printf x)"
     content="${content%x}"
-    content="${content//\{\{BASE_DIR\}\}/$WEBOPS_BASE_DIR}"
-    content="${content//\{\{USERNAME\}\}/$WEBOPS_USERNAME}"
+    local b="$WEBOPS_BASE_DIR" u="$WEBOPS_USERNAME" pb='{{BASE_DIR}}' pu='{{USERNAME}}'
+    # 替換值與樣式都加引號：避免 bash 5.2 patsub_replacement 把 & 展開成匹配文字
+    content="${content//"$pb"/"$b"}"
+    content="${content//"$pu"/"$u"}"
     printf '%s' "$content" > "$out"
 }
 
@@ -69,4 +71,15 @@ agents_docs_install() {
     else
         install -m 0644 -- "$rendered" "$target"
     fi
+}
+
+# agents_docs_perm_ok <name> → 0 表示 mode 為 644（且 root 執行時 owner 為 root:root）
+agents_docs_perm_ok() {
+    local target="$WEBOPS_BASE_DIR/$1" info
+    info="$(stat -c '%a %U:%G' "$target" 2>/dev/null)" || return 1
+    [ "${info%% *}" = 644 ] || return 1
+    if [ "$(id -u)" -eq 0 ]; then
+        [ "${info#* }" = "root:root" ] || return 1
+    fi
+    return 0
 }

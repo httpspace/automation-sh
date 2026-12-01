@@ -214,13 +214,17 @@ menu_cf() {
 
 # AI 代理規範：把範本部署到 $WEBOPS_BASE_DIR（先備份、看 diff、確認後覆蓋）
 flow_agents_docs() {
-    if [ ! -d "$WEBOPS_BASE_DIR" ]; then
-        tui_msg "❌ 找不到 base dir：$WEBOPS_BASE_DIR"
-        return 0
-    fi
-    local tpl_dir tmp_dir name rendered st diff_out
-    tpl_dir="$(agents_docs_template_dir)"
+    local tmp_dir rc=0
+    [ -d "$WEBOPS_BASE_DIR" ] || { tui_msg "❌ 找不到 base dir：$WEBOPS_BASE_DIR"; return 0; }
     tmp_dir="$(mktemp -d)"
+    _flow_agents_docs_inner "$tmp_dir" || rc=$?
+    rm -rf "$tmp_dir"
+    return "$rc"
+}
+_flow_agents_docs_inner() {
+    local tmp_dir="$1" name rendered st diff_out bak
+    local tpl_dir
+    tpl_dir="$(agents_docs_template_dir)"
     declare -A rendered_of=() action_of=()
     local todo=""
 
@@ -228,7 +232,7 @@ flow_agents_docs() {
         rendered="$tmp_dir/$name"
         if ! agents_docs_render "$tpl_dir/$name.tpl" "$rendered"; then
             tui_msg "❌ 無法產生 $name（範本缺失？）"
-            rm -rf "$tmp_dir"; return 0
+            return 0
         fi
         rendered_of[$name]="$rendered"
         st="$(agents_docs_status "$name" "$rendered")"
@@ -238,7 +242,12 @@ flow_agents_docs() {
                 todo+="  新建  $WEBOPS_BASE_DIR/$name"$'\n'
                 ;;
             same)
-                action_of[$name]="same"
+                if agents_docs_perm_ok "$name"; then
+                    action_of[$name]="same"
+                else
+                    action_of[$name]="fixperm"
+                    todo+="  修正權限（內容相同）  $WEBOPS_BASE_DIR/$name"$'\n'
+                fi
                 ;;
             differs)
                 diff_out="$(diff -u "$WEBOPS_BASE_DIR/$name" "$rendered" || true)"
@@ -263,31 +272,44 @@ flow_agents_docs() {
             summary+="\n  $name：${action_of[$name]}"
         done
         tui_msg "$summary"
-        rm -rf "$tmp_dir"; return 0
+        return 0
     fi
 
     if ! tui_yesno "將執行以下動作：\n\n$todo\n檔案 owner 為 root、mode 0644。確定？"; then
-        rm -rf "$tmp_dir"; return 0
+        return 0
     fi
 
-    local summary="" bak
+    local summary=""
     for name in "${AGENTS_DOCS_NAMES[@]}"; do
         case "${action_of[$name]}" in
             new)
-                agents_docs_install "$name" "${rendered_of[$name]}"
-                summary+="✅ $name：已新建\n"
+                if agents_docs_install "$name" "${rendered_of[$name]}"; then
+                    summary+="✅ $name：已新建\n"
+                else
+                    summary+="❌ $name：失敗（安裝失敗）\n"
+                fi
                 ;;
             overwrite)
-                bak="$(agents_docs_backup "$name")"
-                agents_docs_install "$name" "${rendered_of[$name]}"
-                summary+="✅ $name：已覆蓋，備份 $bak\n"
+                if ! bak="$(agents_docs_backup "$name")"; then
+                    summary+="❌ $name：失敗（備份失敗，未覆蓋）\n"
+                elif agents_docs_install "$name" "${rendered_of[$name]}"; then
+                    summary+="✅ $name：已覆蓋，備份 $bak\n"
+                else
+                    summary+="❌ $name：失敗（覆蓋失敗，原檔未動；備份 $bak）\n"
+                fi
+                ;;
+            fixperm)
+                if agents_docs_install "$name" "${rendered_of[$name]}"; then
+                    summary+="✅ $name：權限已修正（內容相同，未備份）\n"
+                else
+                    summary+="❌ $name：失敗（權限修正失敗）\n"
+                fi
                 ;;
             same)    summary+="⏭ $name：已是最新\n" ;;
             skip)    summary+="⏭ $name：略過（未覆蓋）\n" ;;
             invalid) summary+="❌ $name：略過（非一般檔案）\n" ;;
         esac
     done
-    rm -rf "$tmp_dir"
     summary+="\n還原：cp <備份路徑> $WEBOPS_BASE_DIR/<檔名>"
     tui_msg "$summary"
 }
