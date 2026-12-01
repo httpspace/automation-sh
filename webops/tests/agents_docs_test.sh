@@ -79,7 +79,8 @@ agents_docs_install AGENTS.md "$WORK/r.AGENTS.md"
 check "perm_ok：0644 為真" agents_docs_perm_ok AGENTS.md
 chmod 600 "$WEBOPS_BASE_DIR/AGENTS.md"
 if [ "$(stat -c %a "$WEBOPS_BASE_DIR/AGENTS.md")" = 600 ]; then
-    check "perm_ok：0600 為假" bash -c '! agents_docs_perm_ok AGENTS.md' 2>/dev/null || ! agents_docs_perm_ok AGENTS.md
+    perm_not_ok() { ! agents_docs_perm_ok "$1"; }
+    check "perm_ok：0600 為假" perm_not_ok AGENTS.md
     agents_docs_install AGENTS.md "$WORK/r.AGENTS.md"
     check "install 後權限修正為 644" agents_docs_perm_ok AGENTS.md
 else
