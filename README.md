@@ -223,10 +223,12 @@ sudo easy            # webops 的別名，等同上一行
 | 類別 | 項目 |
 |------|------|
 | ☁ Cloudflare / 網域 | 加主網域、移除主網域註冊、顯示 domains.conf、加子網域、刪除子網域、列 zone DNS 記錄 |
-| 🌐 Nginx / 站點 | 站點管理（檢視 / 刪除）、Test（nginx -t）、Reload、Restart |
+| 🌐 Nginx / 站點 | 站點管理（檢視 / 刪除）、Test（nginx -t）、Reload、Restart、AI 代理規範（部署 AGENTS.md / CLAUDE.md） |
 | 🔒 SSL 憑證 | 簽發 / 更新 wildcard 憑證、重設 acme.sh / 刷新 CF token |
 | 🗄 資料庫 | 立刻執行資料庫備份 |
 | 🔑 GitHub Deploy Key | 直接進入 `repo-key` TUI |
+
+**AI 代理規範**（進階模式 › Nginx / 站點 › AI 代理規範）：把 `webops/templates/public_html/` 的範本部署成 `$WEBOPS_BASE_DIR`（預設 `/home/svc-app/public_html`）下的 `AGENTS.md` 與 `CLAUDE.md`，owner root、mode 0644（代理以 svc-app 身分只能讀、不能改）。已存在且內容不同時會顯示 diff，確認後才覆蓋，覆蓋前先備份到 base dir 之外的 `<base dir 上一層>/ops-backups/public_html/<檔名>.bak.<YYYYMMDDHHMM>`（還原：把備份 `cp` 回去）；目標是目錄或 symlink 時拒絕處理。範本更新後重跑即可安全覆蓋。
 
 進階模式內的「SSL 憑證 › 簽發 / 更新 wildcard SSL 憑證」可直接為主網域簽發 Let's Encrypt wildcard 憑證（ECC 或 RSA 2048，背後呼叫 `install_wildcard_ssl.sh`）；部署新站時若找不到憑證，互動模式也會詢問是否現場簽發。簽發前會先檢查 `CF_Token` 是否有效、是否已授權該 zone 的 DNS 權限，未授權時只會提醒、不會動手簽。
 

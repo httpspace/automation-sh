@@ -22,9 +22,12 @@ source "$LIB_DIR/cf.sh"
 source "$LIB_DIR/ssl.sh"
 # shellcheck source=lib/flows.sh
 source "$LIB_DIR/flows.sh"
+# shellcheck source=lib/agents_docs.sh
+source "$LIB_DIR/agents_docs.sh"
 
 require_root
 load_env
+apply_webops_defaults
 tui_available || error "需要 whiptail（apt install -y whiptail）"
 
 WEBOPS_DIR="$(webops_dir)"
@@ -209,6 +212,86 @@ menu_cf() {
     done
 }
 
+# AI 代理規範：把範本部署到 $WEBOPS_BASE_DIR（先備份、看 diff、確認後覆蓋）
+flow_agents_docs() {
+    if [ ! -d "$WEBOPS_BASE_DIR" ]; then
+        tui_msg "❌ 找不到 base dir：$WEBOPS_BASE_DIR"
+        return 0
+    fi
+    local tpl_dir tmp_dir name rendered st diff_out
+    tpl_dir="$(agents_docs_template_dir)"
+    tmp_dir="$(mktemp -d)"
+    declare -A rendered_of=() action_of=()
+    local todo=""
+
+    for name in "${AGENTS_DOCS_NAMES[@]}"; do
+        rendered="$tmp_dir/$name"
+        if ! agents_docs_render "$tpl_dir/$name.tpl" "$rendered"; then
+            tui_msg "❌ 無法產生 $name（範本缺失？）"
+            rm -rf "$tmp_dir"; return 0
+        fi
+        rendered_of[$name]="$rendered"
+        st="$(agents_docs_status "$name" "$rendered")"
+        case "$st" in
+            missing)
+                action_of[$name]="new"
+                todo+="  新建  $WEBOPS_BASE_DIR/$name"$'\n'
+                ;;
+            same)
+                action_of[$name]="same"
+                ;;
+            differs)
+                diff_out="$(diff -u "$WEBOPS_BASE_DIR/$name" "$rendered" || true)"
+                tui_scroll "$name 差異（- 現有 / + 新版）" "$diff_out"
+                if tui_yesno "$name 與新版不同。\n\n是否先備份再覆蓋？"; then
+                    action_of[$name]="overwrite"
+                    todo+="  覆蓋（先備份）  $WEBOPS_BASE_DIR/$name"$'\n'
+                else
+                    action_of[$name]="skip"
+                fi
+                ;;
+            *)
+                action_of[$name]="invalid"
+                tui_msg "❌ $WEBOPS_BASE_DIR/$name 不是一般檔案（目錄或 symlink），拒絕處理，請手動檢查。"
+                ;;
+        esac
+    done
+
+    if [ -z "$todo" ]; then
+        local summary="沒有需要變更的檔案：\n"
+        for name in "${AGENTS_DOCS_NAMES[@]}"; do
+            summary+="\n  $name：${action_of[$name]}"
+        done
+        tui_msg "$summary"
+        rm -rf "$tmp_dir"; return 0
+    fi
+
+    if ! tui_yesno "將執行以下動作：\n\n$todo\n檔案 owner 為 root、mode 0644。確定？"; then
+        rm -rf "$tmp_dir"; return 0
+    fi
+
+    local summary="" bak
+    for name in "${AGENTS_DOCS_NAMES[@]}"; do
+        case "${action_of[$name]}" in
+            new)
+                agents_docs_install "$name" "${rendered_of[$name]}"
+                summary+="✅ $name：已新建\n"
+                ;;
+            overwrite)
+                bak="$(agents_docs_backup "$name")"
+                agents_docs_install "$name" "${rendered_of[$name]}"
+                summary+="✅ $name：已覆蓋，備份 $bak\n"
+                ;;
+            same)    summary+="⏭ $name：已是最新\n" ;;
+            skip)    summary+="⏭ $name：略過（未覆蓋）\n" ;;
+            invalid) summary+="❌ $name：略過（非一般檔案）\n" ;;
+        esac
+    done
+    rm -rf "$tmp_dir"
+    summary+="\n還原：cp <備份路徑> $WEBOPS_BASE_DIR/<檔名>"
+    tui_msg "$summary"
+}
+
 # === 🌐 Nginx / 站點 ===
 menu_nginx() {
     while true; do
@@ -217,11 +300,16 @@ menu_nginx() {
             "test"    "Test（nginx -t）" \
             "reload"  "Reload（軟重載）" \
             "restart" "Restart（硬重啟）" \
+            "agents"  "AI 代理規範（public_html 的 AGENTS.md / CLAUDE.md）" \
             "back"    "‹ 返回進階模式") || return 0
 
         case "$CHOICE" in
             site)
                 "$WEBOPS_DIR/site-mgr.sh"
+                ;;
+
+            agents)
+                flow_agents_docs
                 ;;
 
             test|reload|restart)
