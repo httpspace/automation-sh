@@ -58,7 +58,7 @@ if [ "$KEY_TYPE" = "rsa" ]; then
     KEYLENGTH="2048"
     INSTALL_ECC_FLAG=""        # RSA 走預設目錄 $DOMAIN/
 else
-    KEYLENGTH="ec-256"
+    KEYLENGTH="ec-384"         # 新版 acme.sh 拒簽 ec-256（除非 --force）
     INSTALL_ECC_FLAG="--ecc"   # ECC 必須加 --ecc 告訴 install-cert 走 $DOMAIN_ecc/
 fi
 
