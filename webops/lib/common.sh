@@ -111,7 +111,8 @@ apply_webops_defaults() {
     if [ -z "${WEBOPS_PHP_FPM_SOCK:-}" ]; then
         # 自動偵測最新版 PHP-FPM socket
         local sock
-        sock=$(ls -t /run/php/php*-fpm.sock 2>/dev/null | head -n1)
+        # 沒有 PHP-FPM 時 ls 回 2；呼叫端多有 set -e + pipefail，不加 || true 會讓整支腳本靜默退出
+        sock=$(ls -t /run/php/php*-fpm.sock 2>/dev/null | head -n1) || true
         WEBOPS_PHP_FPM_SOCK="${sock:-/run/php/php-fpm.sock}"
     fi
     export WEBOPS_BASE_DIR WEBOPS_USERNAME WEBOPS_SSL_PATH WEBOPS_PHP_FPM_SOCK
