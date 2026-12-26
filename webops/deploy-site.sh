@@ -18,6 +18,13 @@
 #   WEBOPS_SSL_PATH     SSL 憑證路徑（預設 = $SSL_DIR 或 /etc/nginx/ssl）
 #   WEBOPS_PHP_FPM_SOCK PHP-FPM socket（自動偵測）
 #   WEBOPS_DB_ENGINE    建庫引擎 mariadb（預設）| postgresql（wordpress 一律 mariadb）
+#   WEBOPS_NGINX_CONF_DIR  nginx 站點 conf 目錄（預設 /etc/nginx/conf.d；測試或非標準安裝用）
+#   WEBOPS_NGINX_LOG_DIR   產生的 conf 內 access/error log 目錄（預設 /var/log/nginx）
+#
+# 既有 conf 標籤（檔內 # [...] 行）:
+#   # [webops-protected]                  → 一律拒絕部署（含 server_name 完全相同的其他受保護 conf）
+#   # [webops-managed] / # [EasyAI-Managed] → 確認後備份並覆寫（非互動直接覆寫）
+#   無標籤                                → 互動需輸入完整網域確認；非互動直接中止
 #
 set -e
 set -o pipefail
@@ -32,10 +39,21 @@ source "$LIB_DIR/tui.sh"
 source "$LIB_DIR/domains.sh"
 # shellcheck source=lib/db.sh
 source "$LIB_DIR/db.sh"
+# shellcheck source=lib/sites.sh
+source "$LIB_DIR/sites.sh"
 
 require_root
 load_env
 apply_webops_defaults
+
+# 路徑（預設值見 lib/sites.sh；.env 在 source 之後才載入，所以這裡再套一次）
+CONF_DIR="${WEBOPS_NGINX_CONF_DIR:-$CONF_DIR}"
+NGINX_LOG_DIR="${WEBOPS_NGINX_LOG_DIR:-/var/log/nginx}"
+
+# 互動 = 有 whiptail 且 stdin 是 TTY
+is_interactive() {
+    tui_available && [ -t 0 ]
+}
 
 INPUT_DOMAIN="${1:-}"
 MODE="${2:-}"
@@ -65,6 +83,38 @@ if ! [[ "$DOMAIN" =~ ^[a-zA-Z0-9.-]+$ ]]; then
     fatal "網域格式無效：$DOMAIN"
 fi
 
+# === 1.5. 保護檢查（必須早於簽憑證、建目錄、chown/chmod、備份）===
+PROTECTING_CONF=$(find_protecting_conf "$DOMAIN")
+if [ -n "$PROTECTING_CONF" ]; then
+    fatal "$DOMAIN 受保護，拒絕部署。\n\n擋下的設定檔：$PROTECTING_CONF\n（含 # [webops-protected] 標籤，為人工維護的站）\n\n如確定要由 webops 接管，請先人工處理該設定檔。"
+fi
+
+# === 1.6. 既有 conf 分類（早於任何 mkdir/chown/chmod）===
+CONF_FILE="$CONF_DIR/$DOMAIN.conf"
+BAK_DIR="$CONF_DIR/.bak"
+
+if [ -e "$CONF_FILE" ] && [ ! -f "$CONF_FILE" ]; then
+    fatal "$CONF_FILE 存在但不是一般檔案，拒絕處理"
+fi
+if [ -f "$CONF_FILE" ]; then
+    if is_managed "$CONF_FILE"; then
+        if is_interactive; then
+            tui_yesno "$CONF_FILE 已存在。\n要備份後覆蓋嗎？\n（舊檔會移到 $BAK_DIR/）" || { info "已取消"; exit 0; }
+        else
+            warn "$CONF_FILE 已存在，將自動備份後覆蓋"
+        fi
+    else
+        # 無 webops 標籤（手動配置）：互動需輸入完整網域；非互動直接中止
+        if ! is_interactive; then
+            fatal "$CONF_FILE 已存在且沒有 webops 標籤（手動配置），非互動模式拒絕覆寫。\n請改用互動模式確認，或先人工處理該檔。"
+        fi
+        CONFIRM_DOMAIN=$(tui_input "$CONF_FILE 已存在且沒有 webops 標籤（手動配置）。\n覆寫會備份舊檔到 $BAK_DIR/。\n\n確定要覆寫，請輸入完整網域 $DOMAIN" "") || { info "已取消"; exit 0; }
+        if [ "$CONFIRM_DOMAIN" != "$DOMAIN" ]; then
+            fatal "輸入「$CONFIRM_DOMAIN」與 $DOMAIN 不符，已中止（未變更任何檔案）"
+        fi
+    fi
+fi
+
 # === 2. 推導主網域與 SSL 憑證 ===
 ROOT_DOMAIN=""
 if domains_resolve_main "$DOMAIN" >/dev/null 2>&1; then
@@ -80,7 +130,7 @@ KEY="$WEBOPS_SSL_PATH/$ROOT_DOMAIN.key"
 
 if [ ! -f "$CRT" ] || [ ! -f "$KEY" ]; then
     # 互動環境（TUI + TTY）可直接在此簽發；取消或失敗則走下面的 fatal
-    if tui_available && [ -t 0 ] && tui_yesno "找不到 $ROOT_DOMAIN 的憑證，現在簽發？"; then
+    if is_interactive && tui_yesno "找不到 $ROOT_DOMAIN 的憑證，現在簽發？"; then
         # shellcheck source=lib/ssl.sh
         source "$LIB_DIR/ssl.sh"
         ssl_issue_flow "$ROOT_DOMAIN" || true
@@ -160,6 +210,18 @@ if [ ! -d "$TARGET_BASE_PARENT" ]; then
     fatal "父目錄 '$TARGET_BASE_PARENT' 不存在。\n\n請先由管理員建立並設定 $TARGET_USER 權限：\n\n  sudo mkdir -p $TARGET_BASE_PARENT\n  sudo chown $TARGET_USER:www-data $TARGET_BASE_PARENT"
 fi
 
+# 站點目錄安全檢查（任何 chown/chmod 之前）：
+# WEB_ROOT 不可為 symlink，且 realpath 必須在 realpath(base) 底下（base 本身是 symlink 不擋）
+WEB_ROOT="$TARGET_BASE/$DOMAIN"
+if [ -L "$WEB_ROOT" ]; then
+    fatal "站點目錄 $WEB_ROOT 是 symlink（→ $(readlink "$WEB_ROOT")），拒絕 chown/chmod。\n請人工確認後再處理。"
+fi
+REAL_BASE=$(realpath -m -- "$TARGET_BASE")
+REAL_WEB_ROOT=$(realpath -m -- "$WEB_ROOT")
+if [[ "$REAL_WEB_ROOT" != "$REAL_BASE"/* ]]; then
+    fatal "站點目錄 $WEB_ROOT（實際 $REAL_WEB_ROOT）不在 base dir $REAL_BASE 底下，拒絕 chown/chmod。"
+fi
+
 # 若 base dir 不存在，建立它（owner = TARGET_USER，這樣後續站點目錄才繼承權限）
 if [ ! -d "$TARGET_BASE" ]; then
     info "建立 base dir：$TARGET_BASE（owner=$TARGET_USER:www-data）"
@@ -168,25 +230,9 @@ if [ ! -d "$TARGET_BASE" ]; then
     chmod 755 "$TARGET_BASE"
 fi
 
-# === 5. 既有 conf 處理（自動備份）===
-CONF_DIR="/etc/nginx/conf.d"
-CONF_FILE="$CONF_DIR/$DOMAIN.conf"
-BAK_DIR="$CONF_DIR/.bak"
-
-if [ -f "$CONF_FILE" ]; then
-    if tui_available; then
-        tui_yesno "$CONF_FILE 已存在。\n要備份後覆蓋嗎？\n（舊檔會移到 $BAK_DIR/）" || { info "已取消"; exit 0; }
-    else
-        warn "$CONF_FILE 已存在，將自動備份後覆蓋"
-    fi
-    mkdir -p "$BAK_DIR"
-    cp -p "$CONF_FILE" "$BAK_DIR/$DOMAIN.conf.$(date +%Y%m%d%H%M%S)"
-    info "舊檔已備份"
-fi
+# === 5. 既有 conf：分類已在 1.6 完成；備份延到 nginx -t 通過後（見 8.）===
 
 # === 6. 建立站點目錄（已存在則跳過 — 向前相容）===
-WEB_ROOT="$TARGET_BASE/$DOMAIN"
-
 if [ ! -d "$WEB_ROOT" ]; then
     info "建立站點目錄：$WEB_ROOT"
     case "$MODE" in
@@ -283,6 +329,30 @@ case "$MODE" in
         ;;
 esac
 
+# 寫 conf 前：舊檔先暫存到 conf 目錄以外；任何失敗都還原，conf 目錄（含 .bak/）維持部署前狀態
+CONF_STASH_DIR=$(mktemp -d)
+CONF_STASH="$CONF_STASH_DIR/$DOMAIN.conf.old"
+HAD_OLD_CONF=0
+CONF_PENDING=0
+if [ -f "$CONF_FILE" ]; then
+    cp -p "$CONF_FILE" "$CONF_STASH"
+    HAD_OLD_CONF=1
+fi
+
+rollback_conf() {
+    if [ "$CONF_PENDING" = "1" ]; then
+        if [ "$HAD_OLD_CONF" = "1" ]; then
+            cp -p "$CONF_STASH" "$CONF_FILE"
+        else
+            rm -f "$CONF_FILE"
+        fi
+        CONF_PENDING=0
+    fi
+    rm -rf "$CONF_STASH_DIR"
+}
+trap rollback_conf EXIT
+
+CONF_PENDING=1
 cat > "$CONF_FILE" <<EOF
 # [webops-managed]
 # [Mode: $MODE]
@@ -308,8 +378,8 @@ server {
 
     $PROJECT_CONFIG
 
-    access_log /var/log/nginx/${DOMAIN}_access.log;
-    error_log /var/log/nginx/${DOMAIN}_error.log;
+    access_log $NGINX_LOG_DIR/${DOMAIN}_access.log;
+    error_log $NGINX_LOG_DIR/${DOMAIN}_error.log;
 }
 EOF
 chmod 644 "$CONF_FILE"
@@ -319,12 +389,32 @@ NGINX_TEST_LOG=$(mktemp)
 if ! nginx -t >"$NGINX_TEST_LOG" 2>&1; then
     err=$(cat "$NGINX_TEST_LOG")
     rm -f "$NGINX_TEST_LOG"
-    if tui_available; then
-        tui_msg "❌ nginx -t 失敗\n\n$err\n\nconf 已寫入但未 reload — 請檢查 $CONF_FILE"
+    # 先還原再顯示訊息（UI 失敗也不影響還原）
+    rollback_conf
+    trap - EXIT
+    if [ "$HAD_OLD_CONF" = "1" ]; then
+        restored_msg="已還原原本的 $CONF_FILE"
+    else
+        restored_msg="已移除新寫入的 $CONF_FILE"
     fi
-    error "nginx -t 失敗；conf 已寫入但未 reload — 請檢查 $CONF_FILE"
+    echo "$err" >&2
+    if tui_available; then
+        tui_msg "❌ nginx -t 失敗\n\n$err\n\n$restored_msg，未 reload" || true
+    fi
+    error "nginx -t 失敗；$restored_msg，未 reload"
 fi
 rm -f "$NGINX_TEST_LOG"
+
+# nginx -t 通過：才把舊檔放進 .bak/（沿用 <domain>.conf.<時間戳> 命名）
+# 備份寫完才解除還原旗標：備份失敗（set -e 結束）時 EXIT trap 會還原舊 conf，避免舊檔遺失
+if [ "$HAD_OLD_CONF" = "1" ]; then
+    mkdir -p "$BAK_DIR"
+    cp -p "$CONF_STASH" "$BAK_DIR/$DOMAIN.conf.$(date +%Y%m%d%H%M%S)"
+    info "舊檔已備份到 $BAK_DIR/"
+fi
+CONF_PENDING=0
+rm -rf "$CONF_STASH_DIR"
+trap - EXIT
 
 systemctl reload nginx
 
@@ -362,14 +452,14 @@ else
 fi
 
 # === 9. 順便詢問是否建立資料庫（預設 MariaDB；WEBOPS_DB_ENGINE=postgresql 可改 PostgreSQL）===
-if tui_available && [ -t 0 ]; then
+if is_interactive; then
     if tui_yesno "$(db_yesno_text "$DB_NAME" "$DB_ENGINE")"; then
         db_create "$DB_NAME" "$MODE" || true
     fi
 fi
 
 # === 10. 順便設 queue / 排程（laravel / hybrid 才有意義）===
-if tui_available && [ -t 0 ] && { [ "$MODE" = "laravel" ] || [ "$MODE" = "hybrid" ]; }; then
+if is_interactive && { [ "$MODE" = "laravel" ] || [ "$MODE" = "hybrid" ]; }; then
     if tui_yesno "立刻設定 queue / 排程？\n\n會帶 $DOMAIN 直接進入「啟用 / 更新服務」流程，\n省掉之後到主選單再選一次。"; then
         WEBOPS_PRESET_DOMAIN="$DOMAIN" "$(webops_dir)/laravel-svc.sh" || true
     fi

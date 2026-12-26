@@ -274,9 +274,25 @@ sudo usermod -aG www-data foo
 
 `laravel-svc` 會自動偵測 `/home/*/public_html/<domain>` 找出 Laravel app 路徑，找不到時會詢問。
 
+#### 站點標籤與保護（`[webops-managed]` / `[webops-protected]` / 無標籤）
+
+`deploy-site`、`site-mgr` 與「網域總覽」依 nginx conf（`/etc/nginx/conf.d/<網域>.conf`）內的標籤行決定能做什麼：
+
+| 標籤 | 顯示 | `deploy-site` 遇到既有 conf | `site-mgr` 刪除 |
+|---|---|---|---|
+| `# [webops-managed]`（新版）／`# [EasyAI-Managed]`（舊版，顯示 `MANAGED*`） | `MANAGED` | 互動時確認後覆寫；非互動直接覆寫 | 輸入完整網域確認後移到 `deleted_backups/` |
+| `# [webops-protected]`（人工維護的正式站） | `PROTECTED` | **一律拒絕**，在簽憑證、建目錄、chown/chmod 之前就中止，不提供強制選項 | **一律拒絕**（可檢視） |
+| 無標籤（手動配置） | `MANUAL` | 互動時須輸入完整網域才覆寫；非互動直接中止 | 拒絕 |
+
+- 保護範圍：`example.com.conf` 帶 `# [webops-protected]` 時，除了 `example.com` 本身，該檔 `server_name` 中**完全相同**的名稱（例如 `www.example.com`）也受保護；萬用字元（`*.example.com`、`.example.com`）與 regex 名稱不算，所以 `new.example.com` 仍可部署。同時有 managed 與 protected 標籤時以 protected 為準。
+- 站點目錄防護：`<base dir>/<網域>` 若是 symlink，或實際路徑不在 base dir 底下，`deploy-site` 拒絕 chown/chmod 並中止（base dir 本身是 symlink 不受影響）。
+- 失敗還原：`deploy-site` 寫入新 conf 後若 `nginx -t` 失敗，會還原舊檔（全新網域則刪除新檔），conf 目錄與 `.bak/` 維持部署前狀態；`nginx -t` 通過後才把舊檔放進 `.bak/<網域>.conf.<時間戳>` 並 reload。`site-mgr` 刪除後 `nginx -t` 失敗會把 conf 從 `deleted_backups/` 搬回原位。
+- 「互動」指有 whiptail 且 stdin 是 TTY。
+- 路徑覆寫（一般不需設定，測試或非標準安裝用）：`WEBOPS_NGINX_CONF_DIR`（預設 `/etc/nginx/conf.d`）、`WEBOPS_NGINX_LOG_DIR`（預設 `/var/log/nginx`，產生的 conf 的 access/error log 位置）。
+
 #### 向前相容
 
-新版 `site-mgr` 與「網域總覽」同時識別兩種 nginx vhost 標籤：
+新版 `site-mgr` 與「網域總覽」同時識別兩種 webops 部署標籤：
 
 - `# [webops-managed]` — 新版部署
 - `# [EasyAI-Managed]` — 舊版部署（顯示為 `MANAGED*`，刪除流程相同）

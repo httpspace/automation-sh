@@ -20,6 +20,8 @@ source "$LIB_DIR/flows.sh"
 
 require_root
 load_env
+# sites.sh 在 load_env 前就決定了 CONF_DIR；.env 若設了 WEBOPS_NGINX_CONF_DIR 在此補套用
+CONF_DIR="${WEBOPS_NGINX_CONF_DIR:-$CONF_DIR}"
 
 tui_available || error "需要 whiptail（apt install -y whiptail）"
 
