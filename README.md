@@ -192,8 +192,12 @@ client-a.example  <cloudflare_zone_id>    客戶 A（顯式 zone_id）
 | `WEBOPS_BASE_DIR` | `/home/svc-app/public_html` | 站點根目錄 |
 | `WEBOPS_USERNAME` | `svc-app` | 站點檔案 owner |
 | `WEBOPS_SSL_PATH` | `$SSL_DIR` (`/etc/nginx/ssl`) | SSL 憑證路徑 |
-| `WEBOPS_PHP_FPM_SOCK` | 自動偵測 | PHP-FPM socket |
+| `WEBOPS_PHP_FPM_SOCK` | （未設） | PHP-FPM socket 完整路徑 |
+| `WEBOPS_PHP_VERSION` | （未設，自動取版本號最高者） | PHP 版本（例如 `8.3`），使用 `<socket 目錄>/php<版本>-fpm.sock`；格式錯誤或 socket 不存在時部署中止 |
+| `WEBOPS_PHP_SOCK_DIR` | `/run/php` | PHP-FPM socket 目錄，一般不需設 |
 | `WEBOPS_SERVER_IP` | 自動偵測（`ipv4.icanhazip.com`） | 本機公網 IP，逗號分隔可多筆；`cf-dns ls` / 進階模式「Cloudflare / 網域 › 刪除子網域」用來只列指向本機的記錄（`--all` 看全部），也是 `cf-dns add` 未指定 IP 時的預設值 |
+
+PHP-FPM socket 優先序（`deploy-site` 的 php / laravel / hybrid / wordpress）：重新部署時沿用既有 conf 的 `fastcgi_pass` > `WEBOPS_PHP_FPM_SOCK` > `WEBOPS_PHP_VERSION` > 自動取版本號最高的 `php<版本>-fpm.sock`。部署摘要會顯示所用 socket 與來源。
 
 #### 使用
 

@@ -98,6 +98,67 @@ webops_version() {
     [ -f "$vfile" ] && head -n1 "$vfile" | tr -d '[:space:]' || echo "0.0.0"
 }
 
+# === PHP-FPM socket ===
+# 列出 socket 目錄（WEBOPS_PHP_SOCK_DIR，預設 /run/php）中可用的 PHP 版本，每行一個、未排序。
+# 只認 php<主>.<次>-fpm.sock：排除 php-fpm.sock、pool socket（php8.3-xxx.sock）與失效捷徑。一律 return 0。
+webops_php_versions() {
+    local dir="${WEBOPS_PHP_SOCK_DIR:-/run/php}" f name
+    for f in "${dir%/}"/php*-fpm.sock; do
+        name="${f##*/}"
+        if [ -e "$f" ] && [[ "$name" =~ ^php([0-9]+\.[0-9]+)-fpm\.sock$ ]]; then
+            printf '%s\n' "${BASH_REMATCH[1]}"
+        fi
+    done
+    return 0
+}
+
+# 依 WEBOPS_PHP_FPM_SOCK > WEBOPS_PHP_VERSION > 版本號最高者 決定 WEBOPS_PHP_FPM_SOCK。
+# 只分類、不 fatal、一律 return 0（不需要 PHP 的工具也會呼叫）；錯誤由 deploy-site 依來源標記處理。
+# WEBOPS_PHP_SOCK_SOURCE: env | version | auto | none | version-invalid | version-missing
+# _WEBOPS_PHP_SOCK_FILLED: 本函式自己填的值，用來和使用者設定的 WEBOPS_PHP_FPM_SOCK 區分。
+webops_resolve_php_sock() {
+    local dir="${WEBOPS_PHP_SOCK_DIR:-/run/php}" v best=""
+    dir="${dir%/}"
+
+    # 上一次自動填入的值（含父行程 export 下來的）不是使用者設定，清掉重算
+    if [ -n "${_WEBOPS_PHP_SOCK_FILLED:-}" ] && [ "${WEBOPS_PHP_FPM_SOCK:-}" = "$_WEBOPS_PHP_SOCK_FILLED" ]; then
+        WEBOPS_PHP_FPM_SOCK=""
+    fi
+    _WEBOPS_PHP_SOCK_FILLED=""
+
+    if [ -n "${WEBOPS_PHP_FPM_SOCK:-}" ]; then
+        WEBOPS_PHP_SOCK_SOURCE="env"
+    else
+        WEBOPS_PHP_FPM_SOCK=""
+        if [ -n "${WEBOPS_PHP_VERSION:-}" ]; then
+            if ! [[ "$WEBOPS_PHP_VERSION" =~ ^[0-9]+\.[0-9]+$ ]]; then
+                WEBOPS_PHP_SOCK_SOURCE="version-invalid"
+            elif [ -e "$dir/php$WEBOPS_PHP_VERSION-fpm.sock" ]; then
+                WEBOPS_PHP_SOCK_SOURCE="version"
+                WEBOPS_PHP_FPM_SOCK="$dir/php$WEBOPS_PHP_VERSION-fpm.sock"
+            else
+                WEBOPS_PHP_SOCK_SOURCE="version-missing"
+            fi
+        else
+            while IFS= read -r v; do
+                [ -n "$v" ] || continue
+                if [ -z "$best" ] || (( 10#${v%.*} > 10#${best%.*} || (10#${v%.*} == 10#${best%.*} && 10#${v#*.} > 10#${best#*.}) )); then
+                    best="$v"
+                fi
+            done < <(webops_php_versions)
+            if [ -n "$best" ]; then
+                WEBOPS_PHP_SOCK_SOURCE="auto"
+                WEBOPS_PHP_FPM_SOCK="$dir/php$best-fpm.sock"
+            else
+                WEBOPS_PHP_SOCK_SOURCE="none"
+            fi
+        fi
+        _WEBOPS_PHP_SOCK_FILLED="$WEBOPS_PHP_FPM_SOCK"
+    fi
+    export WEBOPS_PHP_FPM_SOCK WEBOPS_PHP_SOCK_SOURCE _WEBOPS_PHP_SOCK_FILLED
+    return 0
+}
+
 # === 設定預設值（供下游 source 後使用） ===
 # WEBOPS_BASE_DIR / WEBOPS_USERNAME / WEBOPS_SSL_PATH / WEBOPS_PHP_FPM_SOCK
 # 這些變數在呼叫 load_env 後可能仍未設定，這裡套預設。
@@ -108,14 +169,8 @@ apply_webops_defaults() {
     : "${WEBOPS_USERNAME:=svc-app}"
     : "${WEBOPS_SSL_PATH:=${SSL_DIR:-/etc/nginx/ssl}}"
 
-    if [ -z "${WEBOPS_PHP_FPM_SOCK:-}" ]; then
-        # 自動偵測最新版 PHP-FPM socket
-        local sock
-        # 沒有 PHP-FPM 時 ls 回 2；呼叫端多有 set -e + pipefail，不加 || true 會讓整支腳本靜默退出
-        sock=$(ls -t /run/php/php*-fpm.sock 2>/dev/null | head -n1) || true
-        WEBOPS_PHP_FPM_SOCK="${sock:-/run/php/php-fpm.sock}"
-    fi
-    export WEBOPS_BASE_DIR WEBOPS_USERNAME WEBOPS_SSL_PATH WEBOPS_PHP_FPM_SOCK
+    webops_resolve_php_sock
+    export WEBOPS_BASE_DIR WEBOPS_USERNAME WEBOPS_SSL_PATH
 }
 
 # === 本機公網 IP（給 cf-dns ls 過濾 / rm-sub checklist 過濾 / cf-dns add 預設值共用） ===

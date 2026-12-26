@@ -16,7 +16,10 @@
 #   WEBOPS_BASE_DIR     預設站點根目錄（/home/svc-app/public_html）
 #   WEBOPS_USERNAME     預設站點檔案 owner（svc-app）
 #   WEBOPS_SSL_PATH     SSL 憑證路徑（預設 = $SSL_DIR 或 /etc/nginx/ssl）
-#   WEBOPS_PHP_FPM_SOCK PHP-FPM socket（自動偵測）
+#   WEBOPS_PHP_FPM_SOCK PHP-FPM socket 完整路徑
+#   WEBOPS_PHP_VERSION  PHP 版本（例如 8.3）
+#   WEBOPS_PHP_SOCK_DIR socket 目錄（預設 /run/php）
+#     socket 優先序：既有 conf 的 fastcgi_pass > WEBOPS_PHP_FPM_SOCK > WEBOPS_PHP_VERSION > 版本號最高者
 #   WEBOPS_DB_ENGINE    建庫引擎 mariadb（預設）| postgresql（wordpress 一律 mariadb）
 #   WEBOPS_NGINX_CONF_DIR  nginx 站點 conf 目錄（預設 /etc/nginx/conf.d；測試或非標準安裝用）
 #   WEBOPS_NGINX_LOG_DIR   產生的 conf 內 access/error log 目錄（預設 /var/log/nginx）
@@ -179,6 +182,44 @@ if [ "$MODE" = "hybrid" ] || [ "$MODE" = "python" ]; then
     fi
 fi
 
+# === 4.2. 決定 PHP-FPM socket（早於任何 mkdir/chown/寫 conf；python 模式不需要）===
+# 重新部署沿用既有 conf 的 socket；讀不到才用 apply_webops_defaults 的結果
+PHP_SOCK_LINE=""
+if [ "$MODE" != "python" ]; then
+    PHP_SOCK=""
+    PHP_SOCK_WARN=""
+    if [ -f "$CONF_FILE" ]; then
+        PHP_SOCK=$(conf_fastcgi_sock "$CONF_FILE")
+    fi
+    if [ -n "$PHP_SOCK" ]; then
+        PHP_SOCK_FROM="沿用既有設定"
+        if [ ! -e "$PHP_SOCK" ]; then
+            PHP_SOCK_WARN="沿用的 socket 不存在：$PHP_SOCK（請確認該版本 PHP-FPM 是否啟動）"
+        fi
+    else
+        case "$WEBOPS_PHP_SOCK_SOURCE" in
+            env)     PHP_SOCK_FROM=".env 指定 socket" ;;
+            version) PHP_SOCK_FROM=".env 指定版本 $WEBOPS_PHP_VERSION" ;;
+            auto)    PHP_SOCK_FROM="自動：最新版" ;;
+            version-invalid)
+                fatal "WEBOPS_PHP_VERSION 格式無效：$WEBOPS_PHP_VERSION（應為 主版.次版，例如 8.3）" ;;
+            version-missing)
+                PHP_AVAILABLE=$(webops_php_versions | sort -V | tr '\n' ' ')
+                fatal "找不到 PHP $WEBOPS_PHP_VERSION 的 PHP-FPM socket（WEBOPS_PHP_VERSION）\n\n可用版本：${PHP_AVAILABLE:-（無）}" ;;
+            *)
+                fatal "找不到 PHP-FPM socket，請在 .env 設定 WEBOPS_PHP_VERSION 或 WEBOPS_PHP_FPM_SOCK" ;;
+        esac
+        PHP_SOCK="$WEBOPS_PHP_FPM_SOCK"
+    fi
+    PHP_SOCK_LINE="PHP-FPM：$PHP_SOCK（$PHP_SOCK_FROM）"
+    info "$PHP_SOCK_LINE"
+    if [ -n "$PHP_SOCK_WARN" ]; then
+        warn "$PHP_SOCK_WARN"
+        PHP_SOCK_LINE="$PHP_SOCK_LINE
+⚠ $PHP_SOCK_WARN"
+    fi
+fi
+
 # === 4.5. 取得目標帳號與 base dir（per-deploy 覆寫）===
 # 預設用 .env 的 WEBOPS_USERNAME / WEBOPS_BASE_DIR；可在 TUI 改、或 CLI 第 4 個位置參數指定 user。
 # 若指定非預設 user，base dir 自動推導為 /home/<user>/public_html。
@@ -278,7 +319,7 @@ case "$MODE" in
         location ~ \\.php\$ {
             include fastcgi_params;
             fastcgi_param SCRIPT_FILENAME $WEB_ROOT/backend/public/index.php;
-            fastcgi_pass unix:$WEBOPS_PHP_FPM_SOCK;
+            fastcgi_pass unix:$PHP_SOCK;
         }
     }
     location @laravel { rewrite /api/(.*)\$ /api/index.php?/\$1 last; }"
@@ -294,7 +335,7 @@ case "$MODE" in
     location ~ \\.php\$ {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
-        fastcgi_pass unix:$WEBOPS_PHP_FPM_SOCK;
+        fastcgi_pass unix:$PHP_SOCK;
     }"
         ;;
     wordpress)
@@ -309,7 +350,7 @@ case "$MODE" in
     location ~ \\.php\$ {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
-        fastcgi_pass unix:$WEBOPS_PHP_FPM_SOCK;
+        fastcgi_pass unix:$PHP_SOCK;
     }"
         ;;
     python)
@@ -428,7 +469,8 @@ DB_ENGINE=$(db_engine_for "$MODE")
 SUMMARY="✅ 部署完成
 
 網域:      $DOMAIN
-模式:      $MODE${PORT:+ (port $PORT)}
+模式:      $MODE${PORT:+ (port $PORT)}${PHP_SOCK_LINE:+
+$PHP_SOCK_LINE}
 Web root:  $WEB_ROOT
 Owner:     $TARGET_USER:www-data
 Conf:      $CONF_FILE
@@ -446,7 +488,8 @@ WordPress 下一步:
 fi
 
 if tui_available; then
-    tui_msg "$SUMMARY"
+    # 摘要比 tui_msg 的固定高度長（含 PHP-FPM 行與警告），用較高且可捲動的對話框以免被截掉
+    whiptail --backtitle "$WEBOPS_BACKTITLE" --title "$WEBOPS_TUI_TITLE" --scrolltext --msgbox -- "$SUMMARY" 20 76 || true
 else
     info "$SUMMARY"
 fi

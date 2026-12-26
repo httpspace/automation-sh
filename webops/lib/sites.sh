@@ -104,6 +104,29 @@ find_protecting_conf() {
     return 0
 }
 
+# 輸出 conf 內第一個非註解 `fastcgi_pass unix:<路徑>;` 的路徑（供重新部署沿用）。
+# 讀不到，或路徑不是單純的絕對路徑（含空白、引號、變數）→ 輸出空字串。一律 return 0。
+conf_fastcgi_sock() {
+    local sock
+    sock=$(awk '
+        {
+            line = $0
+            if (match(line, /(^|[ \t;{}])#/)) line = substr(line, 1, RSTART + RLENGTH - 2)
+            if (match(line, /(^|[ \t;{}])fastcgi_pass[ \t]+unix:[^;]*;/)) {
+                s = substr(line, RSTART, RLENGTH)
+                sub(/^.*unix:/, "", s)
+                sub(/[ \t]*;$/, "", s)
+                print s
+                exit
+            }
+        }
+    ' "$1" 2>/dev/null) || true
+    if [[ "$sock" =~ ^/[^[:space:]\$\"\']+$ ]]; then
+        printf '%s\n' "$sock"
+    fi
+    return 0
+}
+
 # === 刪除（site-mgr 用；抽出來以便測試） ===
 
 is_phpmyadmin_site() {
