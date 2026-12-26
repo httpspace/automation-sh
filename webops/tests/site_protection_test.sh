@@ -132,6 +132,12 @@ EOF
     printf '# [webops-managed]\n# [webops-protected]\nserver { server_name both.example.com; }\n' > "$CONF_DIR/both.example.com.conf"
     printf 'server { server_name manual.example.com; }\n' > "$CONF_DIR/manual.example.com.conf"
     printf '# [webops-protected]\nserver { server_name other.test; }\n' > "$CONF_DIR/self.example.com.conf"
+    # 引號內的 # 不可被當註解吃掉下一行的 server_name
+    printf '# [webops-protected]\nserver {\n    add_header X-Test "a#b";\n    server_name hidden.example.com;\n}\n' > "$CONF_DIR/hash.example.com.conf"
+    # symlink 掛進 conf 目錄的受保護 conf
+    mkdir -p "$WORK/unit-real"
+    printf '# [webops-protected]\nserver { server_name linked.example.com; }\n' > "$WORK/unit-real/real.conf"
+    ln -s "$WORK/unit-real/real.conf" "$CONF_DIR/zz-linked.conf"
 
     t() { local d="$1" want="$2" got; got=$(find_protecting_conf "$d"); [ "$got" = "$want" ] && echo "PASS: $3" || echo "FAIL: $3 (got '$got')"; }
     t example.com            "$CONF_DIR/example.com.conf"       "單元 (a) 自身 conf 有保護標籤"
@@ -147,6 +153,8 @@ EOF
     t manual.example.com     ""                                 "單元 無標籤不擋"
     t off                    ""                                 "單元 server_name_in_redirect 不被誤認"
     t both.example.com       "$CONF_DIR/both.example.com.conf"  "單元 managed+protected 視為受保護"
+    t hidden.example.com     "$CONF_DIR/hash.example.com.conf"  "單元 引號內的 # 不當註解"
+    t linked.example.com     "$CONF_DIR/zz-linked.conf"         "單元 symlink 形式的受保護 conf 也擋"
 
     [ "$(managed_label "$CONF_DIR/both.example.com.conf")" = "PROTECTED" ] && echo "PASS: 單元 managed+protected → PROTECTED" || echo "FAIL: 單元 managed+protected label"
     [ "$(managed_label "$CONF_DIR/example.com.conf")" = "PROTECTED" ] && echo "PASS: 單元 protected → PROTECTED" || echo "FAIL: 單元 protected label"
@@ -243,6 +251,7 @@ S0=$(snap "$CONF")
 NGINX_T_RC=1 deploy fresh.example.com php; rc=$?
 check "D2 全新網域 + nginx -t 失敗：非 0" [ "$rc" -ne 0 ]
 check "D2 conf 目錄完全相同（無新檔、無 .bak/）" [ "$(snap "$CONF")" = "$S0" ]
+check "D2 確實走到 nginx -t（顯示錯誤）"  grep -q 'stub test failed' "$OUT"
 
 # ============ E. 無標籤既有 conf，非互動 → 中止 ============
 reset_conf

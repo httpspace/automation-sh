@@ -49,7 +49,18 @@ conf_server_name_has() {
     local conf="$1" domain="$2"
     awk -v d="$domain" -v q="'" '
         BEGIN { d = tolower(d); found = 0 }
-        { sub(/#.*/, ""); buf = buf " " $0 }
+        {
+            # 去掉 # 註解，但引號內的 # 不算（例如 add_header X "a#b";），否則分號被吃掉、下一個指令會黏進來
+            line = $0; out = ""; inq = ""
+            for (k = 1; k <= length(line); k++) {
+                ch = substr(line, k, 1)
+                if (inq != "") { if (ch == inq) inq = ""; out = out ch; continue }
+                if (ch == "\"" || ch == q) { inq = ch; out = out ch; continue }
+                if (ch == "#") break
+                out = out ch
+            }
+            buf = buf " " out
+        }
         END {
             gsub(/[\t\r]/, " ", buf)
             n = split(buf, stmts, /[;{}]/)
@@ -88,7 +99,8 @@ find_protecting_conf() {
             printf '%s\n' "$f"
             return 0
         fi
-    done < <(find "$CONF_DIR" -maxdepth 1 -type f -name '*.conf' 2>/dev/null | sort)
+    # 含 symlink：nginx 的 include 會讀 symlink 掛進來的 conf，保護也要涵蓋
+    done < <(find "$CONF_DIR" -maxdepth 1 -name '*.conf' \( -type f -o -type l \) 2>/dev/null | sort)
     return 0
 }
 
